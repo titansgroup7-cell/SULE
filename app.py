@@ -96,6 +96,18 @@ DALIPAY_SECRET_KEY = os.environ.get("DALIPAY_SECRET_KEY", "").strip()
 DALIPAY_CALLBACK_SECRET = os.environ.get("DALIPAY_CALLBACK_SECRET", "").strip()
 DALIPAY_BASE_URL = "https://app.dalipay.co.tz"
 DALIPAY_COLLECT_PATH = "/api/v1/collections"
+# Webhook MOJA ya Dalipay (app hii ndiyo kituo kikuu). Malipo ya app nyingine
+# yanapelekwa huko kulingana na mwanzo wa external_id. Zote zinatumia
+# DALIPAY_CALLBACK_SECRET ile ile, kwa hiyo kila app inathibitisha saini yenyewe.
+# Sule yenyewe: "DP"+HEX (hakuna "-")  |  Nyaraka: "DP-..."  |  Earth: "EP..."
+WEBHOOK_FORWARD_TARGETS = [
+    # (prefix ya external_id, URL ya app)
+    ("DP-", os.environ.get("NYARAKA_WEBHOOK_URL",
+            "https://nyaraka-online.vercel.app/api/payments/dalipay/webhook").strip()),
+    ("EP", os.environ.get("EARTH_WEBHOOK_URL",
+            "https://sule-earth-prediction.vercel.app/api/webhooks/dalipay").strip()),
+]
+WEBHOOK_FORWARD_TIMEOUT = 8
 PAYMENT_EXPIRE_SEC = 900  # dakika 15 bila jibu lolote la Dalipay → inahesabiwa imeshindwa
 
 # Supabase Storage (faili zote: picha, PDF, slides)
@@ -2104,6 +2116,35 @@ def payment_pending_json():
     return jsonify({"pending": _has_pending_payment()})
 
 
+def _forward_dalipay_webhook(external_id, raw_body):
+    """
+    Peleka webhook (body ghafi + saini ile ile ya Dalipay) kwa app husika.
+    - Target huchaguliwa kwa prefix ya external_id kutoka orodha ya kwenye msimbo
+      (si kutoka kwenye data ya mtumaji), kwa hiyo hakuna SSRF.
+    - 200 tu ikiwa app husika imekubali; vinginevyo 502 ili Dalipay irudie.
+      (Settlement ya kila app ni idempotent, hivyo marudio ni salama.)
+    """
+    target = next((url for prefix, url in WEBHOOK_FORWARD_TARGETS
+                   if url and external_id.startswith(prefix)), None)
+    if not target:
+        return jsonify({"status": "unknown_payment"}), 200
+
+    headers = {"Content-Type": request.headers.get("Content-Type", "application/json")}
+    for h in ("X-Signature", "X-Dalipay-Signature", "X-Webhook-Signature"):
+        if request.headers.get(h):
+            headers[h] = request.headers[h]
+    try:
+        resp = requests.post(target, data=raw_body, headers=headers,
+                             timeout=WEBHOOK_FORWARD_TIMEOUT)
+    except requests.RequestException as e:
+        print(f"dalipay forward error ({external_id[:6]}…): {e}")
+        return jsonify({"status": "forward_failed"}), 502
+    if resp.ok:
+        return jsonify({"status": "forwarded"}), 200
+    print(f"dalipay forward rejected {resp.status_code} ({external_id[:6]}…)")
+    return jsonify({"status": "forward_failed"}), 502
+
+
 @app.route("/webhook/dalipay", methods=["POST"])
 def dalipay_webhook():
     """
@@ -2134,7 +2175,8 @@ def dalipay_webhook():
     external_id = data.get("external_id")
     attempt = PaymentAttempt.query.filter_by(external_id=external_id).first() if external_id else None
     if not attempt:
-        return jsonify({"status": "unknown_payment"}), 200
+        # Si malipo ya Sule: huenda ni ya Nyaraka au Earth Prediction → yapeleke huko.
+        return _forward_dalipay_webhook(str(external_id or ""), raw_body)
 
     status = str(data.get("status", "")).lower()
     if event == "collection.success":
