@@ -105,7 +105,7 @@ WEBHOOK_FORWARD_TARGETS = [
     ("DP-", os.environ.get("NYARAKA_WEBHOOK_URL",
             "https://nyaraka-online.vercel.app/api/payments/dalipay/webhook").strip()),
     ("EP", os.environ.get("EARTH_WEBHOOK_URL",
-            "https://sule-earth-prediction.vercel.app/api/webhooks/dalipay").strip()),
+            "https://earth-prediction.vercel.app/api/webhooks/dalipay").strip()),
 ]
 WEBHOOK_FORWARD_TIMEOUT = 8
 PAYMENT_EXPIRE_SEC = 900  # dakika 15 bila jibu lolote la Dalipay → inahesabiwa imeshindwa
